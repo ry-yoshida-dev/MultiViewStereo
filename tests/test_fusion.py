@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from multi_view_stereo import (
+    DepthFusion,
+    DepthMap,
+    FusedPointEstimate,
+    FusionParameters,
+    PinholeUndistorter,
+    PinholeView,
+    PointCloud,
+    SourceViews,
+)
+
+from .textured_scene import TexturedScene
+
+
+def _true_maps(
+    generator: TexturedScene,
+) -> tuple[list[PinholeView], list[DepthMap], SourceViews]:
+    scene, truths = generator.scene()
+    views = [PinholeUndistorter().undistort(view) for view in scene.views]
+    maps = [
+        DepthMap(
+            depth=truth.astype(np.float32),
+            normal=np.tile(
+                np.array([0.0, 0.0, -1.0], dtype=np.float32), (*truth.shape, 1)
+            ),
+            cost=np.zeros(truth.shape, dtype=np.float32),
+        )
+        for truth in truths
+    ]
+    count = len(views)
+    sources = SourceViews(
+        indices=[
+            np.array([other for other in range(count) if other != index])
+            for index in range(count)
+        ],
+        scores=[np.ones(count - 1) for _ in range(count)],
+    )
+    return views, maps, sources
+
+
+@pytest.mark.parametrize("estimate", list(FusedPointEstimate))
+def test_fused_true_depths_lie_on_the_surfaces(estimate: FusedPointEstimate) -> None:
+    generator = TexturedScene(view_count=4, width=48, height=36, focal=45.0)
+    views, maps, sources = _true_maps(generator)
+    fusion = DepthFusion(
+        FusionParameters(max_normal_angle=np.pi, point_estimate=estimate)
+    )
+    cloud = fusion.fuse(views, maps, sources)
+    assert len(cloud.points) > 500
+    assert np.all(cloud.view_counts >= 3)
+    points = cloud.points
+    on_ground = np.abs(points[:, 2])
+    on_sphere = np.abs(
+        np.linalg.norm(points - [0.0, 0.0, generator.radius], axis=1) - 1.0
+    )
+    assert np.percentile(np.minimum(on_ground, on_sphere), 99) < 0.02
+    strict = DepthFusion(FusionParameters(max_normal_angle=np.pi, minimum_view_count=5))
+    assert len(strict.fuse(views, maps, sources).points) == 0
+
+
+def test_every_pixel_joins_at_most_one_point() -> None:
+    views, maps, sources = _true_maps(
+        TexturedScene(view_count=4, width=96, height=72, focal=90.0)
+    )
+    cloud = DepthFusion(FusionParameters(max_normal_angle=np.pi)).fuse(
+        views, maps, sources
+    )
+    pixel_count = sum(int(np.sum(depth_map.is_valid)) for depth_map in maps)
+    assert int(np.sum(cloud.view_counts)) <= pixel_count
+    # A point cannot have more agreeing pixels than views.
+    assert int(np.max(cloud.view_counts)) <= len(views)
+
+
+def test_disagreeing_normals_and_costly_depths_are_not_fused() -> None:
+    views, maps, sources = _true_maps(
+        TexturedScene(view_count=4, width=48, height=36, focal=45.0)
+    )
+    loose = DepthFusion(FusionParameters(max_normal_angle=np.pi)).fuse(
+        views, maps, sources
+    )
+    # The same camera-frame normal in every view points differently in the world.
+    tight = DepthFusion(FusionParameters(max_normal_angle=math.radians(1.0))).fuse(
+        views, maps, sources
+    )
+    assert len(tight.points) < len(loose.points)
+    costly = [
+        DepthMap(
+            depth=depth_map.depth,
+            normal=depth_map.normal,
+            cost=np.full_like(depth_map.cost, 1.5),
+        )
+        for depth_map in maps
+    ]
+    fusion = DepthFusion(FusionParameters(max_normal_angle=np.pi, max_cost=1.0))
+    assert len(fusion.fuse(views, costly, sources).points) == 0
+
+
+def test_point_clouds_write_binary_ply(tmp_path: Path) -> None:
+    cloud = PointCloud(
+        points=np.array([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]),
+        normals=np.zeros((2, 3), dtype=np.float32),
+        colors=np.array([[255, 0, 0], [0, 255, 0]], dtype=np.uint8),
+        view_counts=np.array([3, 4]),
+    )
+    path = tmp_path / "cloud.ply"
+    cloud.write_ply(path)
+    data = path.read_bytes()
+    header, body = data.split(b"end_header\n", 1)
+    assert b"format binary_little_endian 1.0" in header
+    assert b"element vertex 2" in header
+    record = np.dtype(
+        [
+            ("position", "<f8", 3),
+            ("normal", "<f4", 3),
+            ("color", "u1", 3),
+        ]
+    )
+    rows = np.frombuffer(body, dtype=record)
+    np.testing.assert_array_equal(rows["position"], cloud.points)
+    np.testing.assert_array_equal(rows["normal"], cloud.normals)
+    np.testing.assert_array_equal(rows["color"], cloud.colors)
