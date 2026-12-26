@@ -1,0 +1,13 @@
+# tests
+
+## Overview
+
+Pytest suite for the `multi_view_stereo` package, on a ray-traced scene with known depths. Everything runs on the CPU; the Metal kernel is also checked where an Apple GPU is available.
+
+## Components
+
+| Component | Description |
+|---|---|
+| [textured_scene.py](textured_scene.py) | `TexturedScene`: a textured ground plane and sphere ray-traced by cameras on an arc, of any camera model, with true depths and sparse points |
+| [test_scene.py](test_scene.py) | Validation of views, their image types, sparse points, and scenes |
+| [test_undistortion.py](test_undistortion.py) | Pinhole pass-through, distorted and skewed cameras rendered as pinhole cameras, gray and float images, and scaling of the camera matrix and the valid pixels |
