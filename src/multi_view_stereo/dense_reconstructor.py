@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -38,7 +39,9 @@ class DenseReconstructor:
     )
 
     def reconstruct[M: CameraModel, S: SingleRotation](
-        self, scene: StereoScene[M, S]
+        self,
+        scene: StereoScene[M, S],
+        progress: Callable[[int, int], None] | None = None,
     ) -> ReconstructionResult:
         """
         Return the depth maps and fused points of ``scene``.
@@ -47,6 +50,9 @@ class DenseReconstructor:
         ----------
         scene : StereoScene[M, S]
             Calibrated images with sparse points or depth ranges.
+        progress : Callable[[int, int], None] | None, optional
+            Called with the finished and total steps after every depth map
+            estimate and after the fusion, one step each.
 
         Raises
         ------
@@ -73,8 +79,30 @@ class DenseReconstructor:
         stereo = PatchMatchStereo(parameters.patch_match)
         patch_match = parameters.patch_match
         count = len(views)
+        rounds = (
+            parameters.geometric_rounds if patch_match.geometric_iterations > 0 else 0
+        )
+        total = count * (1 + rounds) + 1
+        finished = 0
+
+        def advance() -> None:
+            nonlocal finished
+            finished += 1
+            if progress is not None:
+                progress(finished, total)
 
         def estimate(
+            index: int,
+            iterations: int,
+            previous: list[DepthMap] | None,
+            seed: int,
+            first_iteration: int,
+        ) -> DepthMap:
+            depth_map = solve(index, iterations, previous, seed, first_iteration)
+            advance()
+            return depth_map
+
+        def solve(
             index: int,
             iterations: int,
             previous: list[DepthMap] | None,
@@ -120,13 +148,13 @@ class DenseReconstructor:
             )
             for index in range(count)
         ]
-        if patch_match.geometric_iterations > 0:
+        if rounds > 0:
             first = (
                 patch_match.photometric_iterations
                 if parameters.is_schedule_resumed
                 else 0
             )
-            for geometric_round in range(parameters.geometric_rounds):
+            for geometric_round in range(rounds):
                 previous = depth_maps
                 depth_maps = [
                     estimate(
@@ -141,6 +169,7 @@ class DenseReconstructor:
         point_cloud = DepthFusion(parameters.fusion).fuse(
             views, depth_maps, source_views
         )
+        advance()
         return ReconstructionResult(
             views=views,
             source_views=source_views,

@@ -25,7 +25,12 @@ def test_the_pipeline_reconstructs_the_surfaces() -> None:
             photometric_iterations=3, geometric_iterations=1
         ),
     )
-    result = DenseReconstructor(parameters).reconstruct(scene)
+    steps: list[tuple[int, int]] = []
+    result = DenseReconstructor(parameters).reconstruct(
+        scene, lambda finished, total: steps.append((finished, total))
+    )
+    # Five photometric and five geometric estimates, then the fusion.
+    assert steps == [(finished, 11) for finished in range(1, 12)]
     assert len(result.depth_maps) == 5
     points = result.point_cloud.points
     assert len(points) > 1000
@@ -45,7 +50,12 @@ def test_scaled_images_give_scaled_depth_maps() -> None:
             photometric_iterations=1, geometric_iterations=0
         ),
     )
-    result = DenseReconstructor(parameters).reconstruct(scene)
+    steps: list[tuple[int, int]] = []
+    result = DenseReconstructor(parameters).reconstruct(
+        scene, lambda finished, total: steps.append((finished, total))
+    )
+    # Without geometric iterations there is no geometric round.
+    assert steps[-1] == (4, 4)
     assert result.depth_maps[0].depth.shape == (24, 32)
     assert result.views[0].width == 32
 

@@ -9,7 +9,7 @@ resolution-markers = [
 ]
 
 [options]
-exclude-newer = "2026-12-19T13:10:44.890715Z"
+exclude-newer = "2026-12-19T13:38:43.652278Z"
 exclude-newer-span = "P7D"
 
 [options.exclude-newer-package]
@@ -429,7 +429,7 @@ wheels = [
 
 [[package]]
 name = "multi-view-stereo"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "array-type" },
