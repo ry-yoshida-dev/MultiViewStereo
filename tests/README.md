@@ -11,3 +11,4 @@ Pytest suite for the `multi_view_stereo` package, on a ray-traced scene with kno
 | [textured_scene.py](textured_scene.py) | `TexturedScene`: a textured ground plane and sphere ray-traced by cameras on an arc, of any camera model, with true depths and sparse points |
 | [test_scene.py](test_scene.py) | Validation of views, their image types, sparse points, and scenes |
 | [test_undistortion.py](test_undistortion.py) | Pinhole pass-through, distorted and skewed cameras rendered as pinhole cameras, gray and float images, and scaling of the camera matrix and the valid pixels |
+| [test_view_selection.py](test_view_selection.py) | Source views by sparse points and by grids, pair scores against a direct sum, depth ranges, views without one, and validation |
