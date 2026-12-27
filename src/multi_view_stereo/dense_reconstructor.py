@@ -9,7 +9,7 @@ from camera_parameter import CameraModel
 from rotation import SingleRotation
 
 from .depth_map import DepthMap
-from .fusion import DepthFusion
+from .fusion import DepthMapFuser
 from .patch_match import PatchMatchStereo, ReferenceFrame
 from .reconstruction_parameters import ReconstructionParameters
 from .reconstruction_result import ReconstructionResult
@@ -166,7 +166,7 @@ class DenseReconstructor:
                     )
                     for index in range(count)
                 ]
-        point_cloud = DepthFusion(parameters.fusion).fuse(
+        point_cloud = DepthMapFuser(parameters.fusion).fuse(
             views, depth_maps, source_views
         )
         advance()

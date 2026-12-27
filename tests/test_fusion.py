@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from multi_view_stereo import (
-    DepthFusion,
     DepthMap,
+    DepthMapFuser,
     FusedPointEstimate,
     FusionParameters,
     PinholeUndistorter,
@@ -50,10 +50,10 @@ def _true_maps(
 def test_fused_true_depths_lie_on_the_surfaces(estimate: FusedPointEstimate) -> None:
     generator = TexturedScene(view_count=4, width=48, height=36, focal=45.0)
     views, maps, sources = _true_maps(generator)
-    fusion = DepthFusion(
+    fuser = DepthMapFuser(
         FusionParameters(max_normal_angle=np.pi, point_estimate=estimate)
     )
-    cloud = fusion.fuse(views, maps, sources)
+    cloud = fuser.fuse(views, maps, sources)
     assert len(cloud.points) > 500
     assert np.all(cloud.view_counts >= 3)
     points = cloud.points
@@ -62,7 +62,9 @@ def test_fused_true_depths_lie_on_the_surfaces(estimate: FusedPointEstimate) -> 
         np.linalg.norm(points - [0.0, 0.0, generator.radius], axis=1) - 1.0
     )
     assert np.percentile(np.minimum(on_ground, on_sphere), 99) < 0.02
-    strict = DepthFusion(FusionParameters(max_normal_angle=np.pi, minimum_view_count=5))
+    strict = DepthMapFuser(
+        FusionParameters(max_normal_angle=np.pi, minimum_view_count=5)
+    )
     assert len(strict.fuse(views, maps, sources).points) == 0
 
 
@@ -70,7 +72,7 @@ def test_every_pixel_joins_at_most_one_point() -> None:
     views, maps, sources = _true_maps(
         TexturedScene(view_count=4, width=96, height=72, focal=90.0)
     )
-    cloud = DepthFusion(FusionParameters(max_normal_angle=np.pi)).fuse(
+    cloud = DepthMapFuser(FusionParameters(max_normal_angle=np.pi)).fuse(
         views, maps, sources
     )
     pixel_count = sum(int(np.sum(depth_map.is_valid)) for depth_map in maps)
@@ -83,11 +85,11 @@ def test_disagreeing_normals_and_costly_depths_are_not_fused() -> None:
     views, maps, sources = _true_maps(
         TexturedScene(view_count=4, width=48, height=36, focal=45.0)
     )
-    loose = DepthFusion(FusionParameters(max_normal_angle=np.pi)).fuse(
+    loose = DepthMapFuser(FusionParameters(max_normal_angle=np.pi)).fuse(
         views, maps, sources
     )
     # The same camera-frame normal in every view points differently in the world.
-    tight = DepthFusion(FusionParameters(max_normal_angle=math.radians(1.0))).fuse(
+    tight = DepthMapFuser(FusionParameters(max_normal_angle=math.radians(1.0))).fuse(
         views, maps, sources
     )
     assert len(tight.points) < len(loose.points)
@@ -99,8 +101,8 @@ def test_disagreeing_normals_and_costly_depths_are_not_fused() -> None:
         )
         for depth_map in maps
     ]
-    fusion = DepthFusion(FusionParameters(max_normal_angle=np.pi, max_cost=1.0))
-    assert len(fusion.fuse(views, costly, sources).points) == 0
+    fuser = DepthMapFuser(FusionParameters(max_normal_angle=np.pi, max_cost=1.0))
+    assert len(fuser.fuse(views, costly, sources).points) == 0
 
 
 def test_point_clouds_write_binary_ply(tmp_path: Path) -> None:

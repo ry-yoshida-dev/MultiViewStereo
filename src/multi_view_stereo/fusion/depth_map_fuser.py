@@ -16,7 +16,7 @@ from .point_cloud import PointCloud
 
 
 @dataclass(frozen=True)
-class DepthFusion:
+class DepthMapFuser:
     """
     Fuse depth maps into points where several views agree, in the manner of COLMAP.
 

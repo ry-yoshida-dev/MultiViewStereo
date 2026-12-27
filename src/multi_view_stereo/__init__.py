@@ -1,7 +1,7 @@
 from .dense_reconstructor import DenseReconstructor
 from .depth_map import DepthMap
 from .device import Device
-from .fusion import DepthFusion, FusedPointEstimate, FusionParameters, PointCloud
+from .fusion import DepthMapFuser, FusedPointEstimate, FusionParameters, PointCloud
 from .patch_match import (
     KernelBackend,
     MatchingCost,
@@ -19,7 +19,7 @@ from .view_selection import DepthRangeEstimator, SourceViews, SourceViewSelector
 
 __all__ = [
     "DenseReconstructor",
-    "DepthFusion",
+    "DepthMapFuser",
     "DepthMap",
     "DepthRangeEstimator",
     "Device",
