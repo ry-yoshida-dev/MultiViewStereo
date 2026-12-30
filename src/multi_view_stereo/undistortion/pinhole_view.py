@@ -112,7 +112,8 @@ class PinholeView:
             Scale in (0, 1]; 1 returns the view itself.
         minimum_validity : float, default 0.999
             Fraction of the filtered footprint of a scaled pixel that must be
-            valid for it to be valid.
+            valid for it to be valid. Its gray and color average the valid
+            pixels of the footprint only.
 
         Raises
         ------
@@ -130,20 +131,23 @@ class PinholeView:
         height = max(1, round(self.height * factor))
         width = max(1, round(self.width * factor))
         x_factor, y_factor = width / self.width, height / self.height
-        gray = _area_resample(self.gray[..., np.newaxis], height, width)[..., 0]
-        color = _area_resample(self.color.astype(np.float32), height, width)
-        validity = _area_resample(
-            self.is_valid.astype(np.float32)[..., np.newaxis], height, width
-        )[..., 0]
+        weights = self.is_valid.astype(np.float32)[..., np.newaxis]
+        validity = _area_resample(weights, height, width)
+        divisor = np.where(validity > 0.0, validity, np.float32(1.0))
+        gray = (
+            _area_resample(self.gray[..., np.newaxis] * weights, height, width)
+            / divisor
+        )
+        color = _area_resample(self.color * weights, height, width) / divisor
         matrix = self.matrix.copy()
         matrix[0, 0] *= x_factor
         matrix[1, 1] *= y_factor
         matrix[0, 2] = x_factor * (matrix[0, 2] + 0.5) - 0.5
         matrix[1, 2] = y_factor * (matrix[1, 2] + 0.5) - 0.5
         return PinholeView(
-            gray=gray,
+            gray=np.asarray(gray[..., 0], dtype=np.float32),
             color=np.clip(np.round(color), 0, 255).astype(np.uint8),
-            is_valid=validity >= minimum_validity,
+            is_valid=validity[..., 0] >= minimum_validity,
             matrix=matrix,
             rotation=self.rotation,
             translation=self.translation,

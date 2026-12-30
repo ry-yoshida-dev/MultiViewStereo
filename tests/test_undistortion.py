@@ -112,3 +112,22 @@ def test_scaling_keeps_pixels_whose_footprint_is_valid() -> None:
     half = masked.scaled(0.5)
     assert not half.is_valid[:, :23].any()
     assert half.is_valid[:, 25:].all()
+
+
+def test_scaled_pixels_average_valid_pixels_only() -> None:
+    is_valid = np.ones((40, 40), dtype=np.bool_)
+    is_valid[:, :20] = False
+    view = PinholeView(
+        gray=np.where(is_valid, 0.8, 0.0).astype(np.float32),
+        color=np.where(is_valid[..., np.newaxis], 204, 0).astype(np.uint8)
+        * np.ones(3, dtype=np.uint8),
+        is_valid=is_valid,
+        matrix=np.array([[40.0, 0.0, 19.5], [0.0, 40.0, 19.5], [0.0, 0.0, 1.0]]),
+        rotation=np.eye(3),
+        translation=np.zeros(3),
+    )
+    scaled = view.scaled(0.3, minimum_validity=0.5)
+    # The column that straddles the border is valid as well.
+    assert int(np.sum(scaled.is_valid)) == 6 * scaled.height
+    np.testing.assert_allclose(scaled.gray[scaled.is_valid], 0.8, rtol=1e-5)
+    np.testing.assert_array_equal(scaled.color[scaled.is_valid], 204)

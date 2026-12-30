@@ -22,7 +22,7 @@ class SourceViewSelector:
     of width ``narrow_width`` below it and ``wide_width`` above it, the score of
     MVSNet's view selection (Yao et al., 2018), which ACMM uses: pairs whose
     shared points are many and well triangulated come first, nearly coincident
-    cameras and opposite ones last. Without sparse points, a grid of points at
+    cameras and opposite ones last. Without sparse observations, a grid of points at
     the geometric middle ``sqrt(near far)`` of each view's depth range, kept where another view sees them,
     stands in for them. Scoring takes ``sum(L^2)`` work over the track lengths
     ``L`` of the points.
@@ -94,13 +94,14 @@ class SourceViewSelector:
         views : Sequence[PinholeView]
             The N views.
         sparse : SparseStructure or None
-            Sparse points and their observations; None uses the grid of points.
+            Sparse points and their observations; None, or a structure without
+            observations, uses the grid of points.
         depth_ranges : Float64Array
             Nearest and farthest depth of each view, (N, 2), for the grid.
         """
         centers = np.stack([view.center for view in views])
         count = len(views)
-        if sparse is not None:
+        if sparse is not None and sparse.image_indices.size:
             scores = self._pair_scores(centers, sparse)
         else:
             scores = np.stack(

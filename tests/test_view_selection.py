@@ -8,6 +8,7 @@ from multi_view_stereo import (
     PinholeUndistorter,
     SourceViews,
     SourceViewSelector,
+    SparseStructure,
 )
 
 from .textured_scene import TexturedScene
@@ -24,6 +25,19 @@ def test_neighbors_on_the_arc_are_the_best_sources() -> None:
         np.testing.assert_array_equal(sources.of(0), [1, 2])
         assert np.all(np.diff(sources.scores[2]) <= 0.0)
         assert 2 not in sources.of(2)
+
+
+def test_a_structure_without_observations_leaves_the_choice_to_the_grid() -> None:
+    scene, _ = TexturedScene(view_count=4, width=32, height=24, focal=30.0).scene()
+    views = [PinholeUndistorter().undistort(view) for view in scene.views]
+    ranges = np.array([[3.0, 25.0]] * 4)
+    nothing = np.empty(0, dtype=np.int64)
+    empty = SparseStructure(np.empty((0, 3)), nothing, nothing)
+    expected = SourceViewSelector().select(views, None, ranges)
+    sources = SourceViewSelector().select(views, empty, ranges)
+    for reference in range(4):
+        assert len(sources.of(reference)) == 3
+        np.testing.assert_array_equal(sources.of(reference), expected.of(reference))
 
 
 def test_depth_ranges_cover_the_sparse_points_with_a_margin() -> None:
