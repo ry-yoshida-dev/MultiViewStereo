@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -91,10 +92,16 @@ class ReferenceFrame:
         Raises
         ------
         ValueError
-            If there are no sources, or the depth maps do not match them.
+            If there are no sources, the depth maps do not match them, or the
+            depth range does not satisfy ``0 < near <= far < inf``.
         """
         if len(sources) == 0:
             raise ValueError(f"Invalid sources: view {reference} has none.")
+        near, far = float(depth_range[0]), float(depth_range[1])
+        if not 0.0 < near <= far < math.inf:
+            raise ValueError(
+                f"Invalid depth range: must satisfy 0 < near <= far < inf, got {near} and {far}."
+            )
         source_list = [
             views[int(sources.item(position))] for position in range(len(sources))
         ]
@@ -143,7 +150,7 @@ class ReferenceFrame:
             rotations=tensor(rotations),
             translations=tensor(translations),
             source_depths=tensor(depths) if source_depths is not None else None,
-            depth_range=(float(depth_range[0]), float(depth_range[1])),
+            depth_range=(near, far),
         )
 
     @property

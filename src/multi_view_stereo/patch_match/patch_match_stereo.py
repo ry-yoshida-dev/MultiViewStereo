@@ -66,11 +66,16 @@ class PatchMatchStereo:
         Raises
         ------
         ValueError
-            If the first iteration is negative.
+            If the first iteration is negative, or the initial depth map does
+            not have the size of the reference.
         """
         if first_iteration < 0:
             raise ValueError(
                 f"Invalid first iteration: must not be negative, got {first_iteration}."
+            )
+        if initial is not None and initial.depth.shape != (frame.height, frame.width):
+            raise ValueError(
+                f"Invalid initial depth map: must be {(frame.height, frame.width)}, got {initial.depth.shape}."
             )
         cost = PatchCost(frame, self.parameters)
         state = PlaneState.start(frame, cost, initial, seed)

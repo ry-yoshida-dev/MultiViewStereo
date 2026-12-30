@@ -9,6 +9,9 @@ from .parameters import PatchMatchParameters
 from .photometric_kernel import PhotometricKernel
 from .reference_frame import ReferenceFrame
 
+_MAX_INTERPOLATED_STEP = 0.02
+"""Largest relative step from the nearest depth to an interpolated one on one surface."""
+
 
 @dataclass(frozen=True, eq=False)
 class PatchCost:
@@ -24,9 +27,10 @@ class PatchCost:
 
     With source depth maps, the geometric cost of a hypothesis in a source is
     its forward-backward reprojection error (Schönberger et al., 2016): its
-    point is projected into the source, lifted to the source's depth there,
-    and projected back, at the nearest pixel, saturating at
-    ``geometric_max_error``.
+    point is projected into the source, lifted there to the source's depth,
+    and projected back, saturating at ``geometric_max_error``. The depth is
+    interpolated linearly in inverse depth, which is exact on a plane, and is
+    that of the nearest pixel at depth edges and beside pixels without one.
 
     Parameters
     ----------
@@ -51,6 +55,9 @@ class PatchCost:
         Epipoles ``K_s t_s`` of the sources, (S, 3).
     inverse_source_matrices : torch.Tensor
         Inverses of the source camera matrices, (S, 3, 3).
+    source_inverse_depths : torch.Tensor or None
+        Inverse source depths, zero without one, and whether there is one,
+        (S, 2, Hs, Ws); None without source depth maps.
     """
 
     frame: ReferenceFrame
@@ -62,6 +69,7 @@ class PatchCost:
     transfers: torch.Tensor = field(init=False)
     epipoles: torch.Tensor = field(init=False)
     inverse_source_matrices: torch.Tensor = field(init=False)
+    source_inverse_depths: torch.Tensor | None = field(init=False)
 
     def __post_init__(self) -> None:
         """Precompute the patch offsets and the pixel rays."""
@@ -97,6 +105,20 @@ class PatchCost:
         object.__setattr__(
             self, "inverse_source_matrices", torch.inverse(frame.source_matrices)
         )
+        depths = frame.source_depths
+        inverse_depths: torch.Tensor | None = None
+        if depths is not None:
+            has_depth = depths > 0.0
+            inverse_depths = torch.cat(
+                (
+                    torch.where(
+                        has_depth, 1.0 / torch.where(has_depth, depths, 1.0), 0.0
+                    ),
+                    has_depth.to(depths.dtype),
+                ),
+                dim=1,
+            )
+        object.__setattr__(self, "source_inverse_depths", inverse_depths)
 
     def reference_patches(
         self, indices: torch.Tensor
@@ -201,8 +223,9 @@ class PatchCost:
         z = centers[..., 2]
         is_front = z > 1e-9
         safe_z = torch.where(is_front, z, 1.0)
-        rounded = torch.round(centers[..., :2] / safe_z[..., None])
-        # Nearest source pixel; outside a source, its zero padding has no depth.
+        located = centers[..., :2] / safe_z[..., None]
+        # A source without a depth at the nearest pixel sees no surface there.
+        rounded = torch.round(located)
         sizes = frame.source_sizes
         is_inside = (
             is_front
@@ -211,19 +234,9 @@ class PatchCost:
             & (rounded[..., 1] >= 0.0)
             & (rounded[..., 1] <= sizes[:, 1, None] - 1.0)
         )
-        padded_height, padded_width = depths.shape[2:]
-        grid = torch.stack(
-            (
-                2.0 * rounded[..., 0] / max(padded_width - 1, 1) - 1.0,
-                2.0 * rounded[..., 1] / max(padded_height - 1, 1) - 1.0,
-            ),
-            dim=-1,
-        )[:, :, None, :]
-        source_depths = functional.grid_sample(
-            depths, grid, mode="nearest", padding_mode="zeros", align_corners=True
-        )[:, 0, :, 0]
+        source_depths = self._source_depths(located, rounded)
         is_inside &= source_depths > 0.0
-        homogeneous = torch.cat((rounded, torch.ones_like(rounded[..., :1])), dim=-1)
+        homogeneous = torch.cat((located, torch.ones_like(located[..., :1])), dim=-1)
         source_points = source_depths[..., None] * torch.einsum(
             "sij,snj->sni", self.inverse_source_matrices, homogeneous
         )
@@ -244,3 +257,37 @@ class PatchCost:
         return torch.where(
             is_inside & is_back_front, torch.clamp(error, max=maximum), maximum
         )
+
+    def _source_depths(
+        self, located: torch.Tensor, rounded: torch.Tensor
+    ) -> torch.Tensor:
+        # Source depths at (column, row) positions and their nearest pixels, each
+        # (S, N, 2), as (S, N); zero where the nearest pixel has none.
+        depths = self.frame.source_depths
+        inverse_depths = self.source_inverse_depths
+        assert depths is not None and inverse_depths is not None
+        height, width = depths.shape[2:]
+        scales = torch.tensor(
+            (2.0 / max(width - 1, 1), 2.0 / max(height - 1, 1)), device=depths.device
+        )
+        nearest = functional.grid_sample(
+            depths,
+            (rounded * scales - 1.0)[:, :, None],
+            mode="nearest",
+            padding_mode="zeros",
+            align_corners=True,
+        )[:, 0, :, 0]
+        sampled = functional.grid_sample(
+            inverse_depths,
+            (located * scales - 1.0)[:, :, None],
+            mode="bilinear",
+            padding_mode="zeros",
+            align_corners=True,
+        )[..., 0]
+        # Blending across a depth edge would make a surface that is not there.
+        is_surrounded = sampled[:, 1] > 0.999
+        interpolated = 1.0 / torch.where(is_surrounded, sampled[:, 0], 1.0)
+        is_smooth = is_surrounded & (
+            torch.abs(interpolated - nearest) <= _MAX_INTERPOLATED_STEP * nearest
+        )
+        return torch.where(is_smooth, interpolated, nearest)

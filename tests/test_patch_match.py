@@ -259,6 +259,86 @@ def test_geometric_consistency_keeps_consistent_depths() -> None:
     assert np.mean(after < 0.02) >= np.mean(before < 0.02)
 
 
+def _flat_maps(
+    depths: list[np.ndarray[tuple[int, ...], np.dtype[np.float64]]],
+) -> list[DepthMap]:
+    # Depth maps with normals along the optical axis and no costs.
+    return [
+        DepthMap(
+            depth=depth.astype(np.float32),
+            normal=np.tile(
+                np.array([0.0, 0.0, -1.0], dtype=np.float32), (*depth.shape, 1)
+            ),
+            cost=np.zeros(depth.shape, dtype=np.float32),
+        )
+        for depth in depths
+    ]
+
+
+def _geometric_costs(frame: ReferenceFrame, depth: torch.Tensor) -> torch.Tensor:
+    # Reprojection errors of fronto-parallel hypotheses at every pixel, (S, H W).
+    cost = PatchCost(frame, PatchMatchParameters())
+    indices = torch.arange(frame.height * frame.width, device=frame.device)
+    normals = torch.tensor([[0.0, 0.0, -1.0]]).expand(len(indices), 3)
+    _, geometric = cost.view_costs(
+        indices, depth, normals, cost.reference_patches(indices)
+    )
+    assert geometric is not None
+    return geometric
+
+
+def test_true_depths_reproject_onto_their_pixels() -> None:
+    views, truths = _setup()
+    maps = _flat_maps([truths[index] for index in (1, 3, 0, 4)])
+    frame = _frame(views, depths=maps)
+    truth = torch.tensor(truths[2].reshape(-1), dtype=torch.float32)
+    is_seen = truth > 0.0
+    depth = torch.where(is_seen, truth, 10.0)
+    true_errors = _geometric_costs(frame, depth)[:, is_seen]
+    wrong_errors = _geometric_costs(frame, depth * 1.01)[:, is_seen]
+    # The scene is slanted to every source, whose samples lie between its pixels.
+    assert float(torch.max(torch.median(true_errors, dim=1).values)) < 0.02
+    assert float(torch.min(torch.median(wrong_errors, dim=1).values)) > 0.05
+
+
+def test_source_depths_do_not_blend_across_an_edge() -> None:
+    matrix = np.array([[20.0, 0.0, 7.5], [0.0, 20.0, 7.5], [0.0, 0.0, 1.0]])
+    # The source lies to the right, by 0.49 pixels of disparity at depth 2.
+    views = [
+        PinholeView(
+            gray=np.zeros((16, 16), dtype=np.float32),
+            color=np.zeros((16, 16, 3), dtype=np.uint8),
+            is_valid=np.ones((16, 16), dtype=np.bool_),
+            matrix=matrix,
+            rotation=np.eye(3),
+            translation=np.array([-offset, 0.0, 0.0]),
+        )
+        for offset in (0.0, 0.049)
+    ]
+    source_depth = np.full((16, 16), 2.0)
+    source_depth[:, 8:] = 4.0
+    frame = ReferenceFrame.of(
+        views, 0, np.array([1]), (1.0, 5.0), _CPU, _flat_maps([source_depth])
+    )
+    errors = _geometric_costs(frame, torch.full((256,), 2.0)).reshape(16, 16)
+    # Column 8 maps to 7.51, nearest to the far side; column 7 maps to 6.51.
+    torch.testing.assert_close(errors[:, 1:8], torch.zeros(16, 7), atol=1e-4, rtol=0.0)
+    torch.testing.assert_close(
+        errors[:, 8], torch.full((16,), 0.245), atol=1e-3, rtol=0.0
+    )
+
+
+def test_estimation_rejects_depths_that_do_not_fit_the_reference() -> None:
+    views, truths = _setup(32, 24)
+    for depth_range in ((25.0, 3.0), (0.0, 3.0), (math.nan, math.nan)):
+        with pytest.raises(ValueError, match="Invalid depth range"):
+            _ = ReferenceFrame.of(views, 2, np.array([1]), depth_range, _CPU)
+    with pytest.raises(ValueError, match="Invalid initial depth map"):
+        _ = PatchMatchStereo().estimate(
+            _frame(views), 1, initial=_flat_maps([truths[2].T])[0]
+        )
+
+
 def test_the_seed_makes_runs_repeatable() -> None:
     views, _ = _setup(32, 24)
     stereo = PatchMatchStereo()
