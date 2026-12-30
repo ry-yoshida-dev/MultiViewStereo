@@ -26,7 +26,7 @@ class PointCloud:
     Raises
     ------
     ValueError
-        If the shapes disagree.
+        If the shapes disagree, or a table does not have three columns.
     """
 
     points: Float64Array
@@ -36,6 +36,11 @@ class PointCloud:
 
     def __post_init__(self) -> None:
         """Validate the shapes and store read-only copies."""
+        for table in (self.points, self.normals, self.colors):
+            if np.ndim(table) > 1 and np.size(table) and np.shape(table)[-1] != 3:
+                raise ValueError(
+                    f"Invalid point cloud: must have shape (P, 3), got {np.shape(table)}."
+                )
         points = np.array(self.points, dtype=np.float64, copy=True).reshape(-1, 3)
         normals = np.array(self.normals, dtype=np.float32, copy=True).reshape(-1, 3)
         colors = np.array(self.colors, dtype=np.uint8, copy=True).reshape(-1, 3)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import tracemalloc
 from pathlib import Path
 
 import numpy as np
@@ -103,6 +104,46 @@ def test_disagreeing_normals_and_costly_depths_are_not_fused() -> None:
     ]
     fuser = DepthMapFuser(FusionParameters(max_normal_angle=np.pi, max_cost=1.0))
     assert len(fuser.fuse(views, costly, sources).points) == 0
+
+
+def test_normal_angles_beyond_pi_accept_any_normals() -> None:
+    views, maps, sources = _true_maps(
+        TexturedScene(view_count=4, width=48, height=36, focal=45.0)
+    )
+    counts = [
+        len(
+            DepthMapFuser(FusionParameters(max_normal_angle=angle)).fuse(
+                views, maps, sources
+            )
+        )
+        for angle in (math.pi, 2.0 * math.pi)
+    ]
+    assert counts[0] == counts[1] > 0
+
+
+def test_fusion_holds_only_a_block_of_pixels_of_every_view() -> None:
+    views, maps, sources = _true_maps(
+        TexturedScene(view_count=5, width=400, height=300, focal=380.0)
+    )
+    fuser = DepthMapFuser(FusionParameters(max_normal_angle=math.pi))
+    tracemalloc.start()
+    try:
+        cloud = fuser.fuse(views, maps, sources)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(cloud) > 100_000
+    assert peak < 700 * 400 * 300
+
+
+def test_point_clouds_reject_transposed_tables() -> None:
+    with pytest.raises(ValueError, match="Invalid point cloud"):
+        _ = PointCloud(
+            points=np.zeros((3, 4)),
+            normals=np.zeros((4, 3), dtype=np.float32),
+            colors=np.zeros((4, 3), dtype=np.uint8),
+            view_counts=np.zeros(4, dtype=np.int64),
+        )
 
 
 def test_point_clouds_write_binary_ply(tmp_path: Path) -> None:

@@ -14,6 +14,9 @@ from .fused_point_estimate import FusedPointEstimate
 from .fusion_parameters import FusionParameters
 from .point_cloud import PointCloud
 
+_MERGED_POINT_COUNT = 2**16
+"""Points merged at once, which bounds the memory of their pixels in every view."""
+
 
 @dataclass(frozen=True)
 class DepthMapFuser:
@@ -83,28 +86,12 @@ class DepthMapFuser:
             if len(rows) == 0:
                 continue
             sources = source_views.of(reference)
-            # Slot 0 holds the reference pixel, slot 1 + j its pixel in source j.
-            slot_count = 1 + len(sources)
-            slot_points = np.full((len(rows), slot_count, 3), np.nan)
-            slot_normals = np.zeros((len(rows), slot_count, 3))
-            slot_colors = np.full((len(rows), slot_count, 3), np.nan)
-            is_agreeing = np.zeros((len(rows), slot_count), dtype=np.bool_)
             world, normal = self._lift(view, depth_maps[reference], rows, columns)
-            slot_points[:, 0] = world
-            slot_normals[:, 0] = normal
-            slot_colors[:, 0] = view.color[rows, columns]
-            is_agreeing[:, 0] = True
-            claims: list[tuple[int, Int64Array]] = []
+            agreeing_pixels = np.empty((len(sources), len(rows)), dtype=np.int64)
+            is_agreeing = np.empty((len(sources), len(rows)), dtype=np.bool_)
             for position in range(len(sources)):
                 source = int(sources.item(position))
-                slot = 1 + position
-                (
-                    rows_in_source,
-                    columns_in_source,
-                    is_agreed,
-                    other_world,
-                    other_normal,
-                ) = self._agreement(
+                agreeing_pixels[position], is_agreeing[position] = self._agreement(
                     view,
                     views[source],
                     depth_maps[source],
@@ -114,35 +101,38 @@ class DepthMapFuser:
                     rows,
                     columns,
                 )
-                flat = rows_in_source * views[source].width + columns_in_source
-                is_agreeing[:, slot] = is_agreed
-                slot_points[is_agreed, slot] = other_world[is_agreed]
-                slot_normals[is_agreed, slot] = other_normal[is_agreed]
-                slot_colors[is_agreed, slot] = views[source].color[
-                    rows_in_source[is_agreed], columns_in_source[is_agreed]
-                ]
-                claims.append((source, flat))
-            counts_here = np.sum(is_agreeing, axis=1)
-            is_kept = counts_here >= parameters.minimum_view_count
-            is_fused[reference][rows[is_kept], columns[is_kept]] = True
-            for position, (source, flat) in enumerate(claims):
-                is_claimed = is_kept & is_agreeing[:, 1 + position]
-                is_fused[source].reshape(-1)[flat[is_claimed]] = True
-            kept_points = slot_points[is_kept]
-            kept_colors = slot_colors[is_kept]
-            match parameters.point_estimate:
-                case FusedPointEstimate.MEDIAN:
-                    points.append(np.nanmedian(kept_points, axis=1))
-                    colors.append(np.nanmedian(kept_colors, axis=1))
-                case FusedPointEstimate.MEAN:
-                    points.append(np.nanmean(kept_points, axis=1))
-                    colors.append(np.nanmean(kept_colors, axis=1))
-            normal_sum = np.sum(slot_normals[is_kept], axis=1)
-            normal_norms = np.linalg.norm(normal_sum, axis=1, keepdims=True)
-            normals.append(
-                normal_sum / np.maximum(normal_norms, np.finfo(np.float64).tiny)
+            counts_here = 1 + np.sum(is_agreeing, axis=0)
+            kept = np.flatnonzero(counts_here >= parameters.minimum_view_count)
+            is_fused[reference][rows[kept], columns[kept]] = True
+            agreeing_pixels = agreeing_pixels[:, kept]
+            is_agreeing = is_agreeing[:, kept]
+            for position in range(len(sources)):
+                source = int(sources.item(position))
+                slot = slice(position, position + 1)
+                claimed = agreeing_pixels[slot][is_agreeing[slot]]
+                is_fused[source].reshape(-1)[claimed] = True
+            members = [
+                reference,
+                *(int(sources.item(position)) for position in range(len(sources))),
+            ]
+            pixels = np.concatenate(
+                ((rows * view.width + columns)[np.newaxis, kept], agreeing_pixels)
             )
-            counts.append(counts_here[is_kept].astype(np.int64))
+            is_member = np.concatenate(
+                (np.ones((1, len(kept)), dtype=np.bool_), is_agreeing)
+            )
+            for start in range(0, len(kept), _MERGED_POINT_COUNT):
+                block = slice(start, start + _MERGED_POINT_COUNT)
+                merged = self._merge(
+                    [views[member] for member in members],
+                    [depth_maps[member] for member in members],
+                    pixels[:, block],
+                    is_member[:, block],
+                )
+                points.append(merged[0])
+                normals.append(merged[1])
+                colors.append(merged[2])
+            counts.append(counts_here[kept].astype(np.int64))
         if not points:
             return PointCloud(
                 points=np.empty((0, 3)),
@@ -157,6 +147,46 @@ class DepthMapFuser:
             view_counts=np.concatenate(counts),
         )
 
+    def _merge(
+        self,
+        views: Sequence[PinholeView],
+        depth_maps: Sequence[DepthMap],
+        pixels: Int64Array,
+        is_member: BoolArray,
+    ) -> tuple[Float64Array, Float64Array, Float64Array]:
+        # The position, normal and color of points from their flat pixels in the
+        # views, (V, P), where they are members.
+        shape = (int(np.size(pixels, 1)), len(views), 3)
+        member_points = np.full(shape, np.nan)
+        member_colors = np.full(shape, np.nan)
+        normal_sums = np.zeros((shape[0], 3))
+        for position, (view, depth_map) in enumerate(
+            zip(views, depth_maps, strict=True)
+        ):
+            slot = slice(position, position + 1)
+            selected = np.flatnonzero(is_member[slot])
+            flat = pixels[slot][is_member[slot]]
+            rows, columns = flat // view.width, flat % view.width
+            world, normal = self._lift(view, depth_map, rows, columns)
+            member_points[selected, position] = world
+            member_colors[selected, position] = view.color[rows, columns]
+            normal_sums[selected] += normal
+        lengths = np.linalg.norm(normal_sums, axis=1, keepdims=True)
+        unit_normals = normal_sums / np.maximum(lengths, np.finfo(np.float64).tiny)
+        match self.parameters.point_estimate:
+            case FusedPointEstimate.MEDIAN:
+                return (
+                    np.nanmedian(member_points, axis=1),
+                    unit_normals,
+                    np.nanmedian(member_colors, axis=1),
+                )
+            case FusedPointEstimate.MEAN:
+                return (
+                    np.nanmean(member_points, axis=1),
+                    unit_normals,
+                    np.nanmean(member_colors, axis=1),
+                )
+
     def _agreement(
         self,
         view: PinholeView,
@@ -167,9 +197,9 @@ class DepthMapFuser:
         normal: Float64Array,
         rows: IndexArray,
         columns: IndexArray,
-    ) -> tuple[IndexArray, IndexArray, BoolArray, Float64Array, Float64Array]:
-        # The nearest pixels of the reference points in another view, whether
-        # each agrees, and the other view's points and normals there. When
+    ) -> tuple[Int64Array, BoolArray]:
+        # The flat nearest pixels of the reference points in another view and
+        # whether each agrees. When
         # several reference pixels agree with one pixel of the other view,
         # only the one it projects back nearest to claims it.
         parameters = self.parameters
@@ -200,15 +230,15 @@ class DepthMapFuser:
             error = np.hypot(back_u - columns, back_v - rows)
             is_agreed &= (back_z > 0.0) & (error <= parameters.max_reprojection_error)
         is_agreed &= np.sum(other_normal * normal, axis=1) >= math.cos(
-            parameters.max_normal_angle
+            min(parameters.max_normal_angle, math.pi)
         )
         candidates = np.flatnonzero(is_agreed)
-        flat = other_rows[candidates] * other.width + other_columns[candidates]
-        order = np.lexsort((error[candidates], flat))
-        _, first = np.unique(flat[order], return_index=True)
+        flat = (other_rows * other.width + other_columns).astype(np.int64)
+        order = np.lexsort((error[candidates], flat[candidates]))
+        _, first = np.unique(flat[candidates[order]], return_index=True)
         is_agreed = np.zeros_like(is_agreed)
         is_agreed[candidates[order[first]]] = True
-        return other_rows, other_columns, is_agreed, other_world, other_normal
+        return flat, is_agreed
 
     @staticmethod
     def _lift(

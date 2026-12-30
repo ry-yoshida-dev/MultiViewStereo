@@ -23,7 +23,8 @@ class FusionParameters:
         Largest difference between the projected depth of a point and the
         other view's depth, relative to the latter, COLMAP's 1 percent.
     max_normal_angle : float, default radians(10)
-        Largest angle between the normals, COLMAP's 10 degrees.
+        Largest angle between the normals, COLMAP's 10 degrees; pi or more
+        accepts any normals.
     minimum_view_count : int, default 3
         Fewest agreeing views of a fused point, the reference included.
     max_cost : float, default inf
