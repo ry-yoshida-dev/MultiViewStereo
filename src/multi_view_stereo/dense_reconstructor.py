@@ -109,7 +109,7 @@ class DenseReconstructor:
             seed: int,
             first_iteration: int,
         ) -> DepthMap:
-            sources = source_views.of(index)
+            sources = source_views.get_sources(index)
             near, far = depth_ranges.item(index, 0), depth_ranges.item(index, 1)
             if len(sources) == 0 or not math.isfinite(near):
                 # A view that shares no points with another, or whose depths
@@ -120,7 +120,7 @@ class DenseReconstructor:
                     normal=np.zeros((*shape, 3), dtype=np.float32),
                     cost=np.zeros(shape, dtype=np.float32),
                 )
-            frame = ReferenceFrame.of(
+            frame = ReferenceFrame.from_views(
                 views,
                 index,
                 sources,

@@ -72,7 +72,7 @@ class SourceViews:
         object.__setattr__(self, "indices", tuple(indices))
         object.__setattr__(self, "scores", tuple(scores))
 
-    def of(self, reference: int) -> IntegerArray:
+    def get_sources(self, reference: int) -> IntegerArray:
         """
         Return the source views of ``reference``, best first.
 

@@ -21,10 +21,10 @@ def test_neighbors_on_the_arc_are_the_best_sources() -> None:
     ranges = DepthRangeEstimator().estimate(views, scene.sparse)
     for sparse in (scene.sparse, None):
         sources = SourceViewSelector(max_source_count=2).select(views, sparse, ranges)
-        np.testing.assert_array_equal(np.sort(sources.of(2)), [1, 3])
-        np.testing.assert_array_equal(sources.of(0), [1, 2])
+        np.testing.assert_array_equal(np.sort(sources.get_sources(2)), [1, 3])
+        np.testing.assert_array_equal(sources.get_sources(0), [1, 2])
         assert np.all(np.diff(sources.scores[2]) <= 0.0)
-        assert 2 not in sources.of(2)
+        assert 2 not in sources.get_sources(2)
 
 
 def test_a_structure_without_observations_leaves_the_choice_to_the_grid() -> None:
@@ -36,8 +36,10 @@ def test_a_structure_without_observations_leaves_the_choice_to_the_grid() -> Non
     expected = SourceViewSelector().select(views, None, ranges)
     sources = SourceViewSelector().select(views, empty, ranges)
     for reference in range(4):
-        assert len(sources.of(reference)) == 3
-        np.testing.assert_array_equal(sources.of(reference), expected.of(reference))
+        assert len(sources.get_sources(reference)) == 3
+        np.testing.assert_array_equal(
+            sources.get_sources(reference), expected.get_sources(reference)
+        )
 
 
 def test_depth_ranges_cover_the_sparse_points_with_a_margin() -> None:
@@ -75,8 +77,8 @@ def test_pair_scores_match_a_direct_sum() -> None:
     centers = np.stack([view.center for view in views])
     points = scene.sparse.points
     for reference in range(5):
-        for position in range(len(sources.of(reference))):
-            other = int(sources.of(reference).item(position))
+        for position in range(len(sources.get_sources(reference))):
+            other = int(sources.get_sources(reference).item(position))
             to_reference = centers[reference : reference + 1] - points
             to_other = centers[other : other + 1] - points
             cosines = np.sum(to_reference * to_other, axis=1) / (

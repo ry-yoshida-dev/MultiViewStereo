@@ -62,7 +62,7 @@ class ReferenceFrame:
     depth_range: tuple[float, float]
 
     @classmethod
-    def of(
+    def from_views(
         cls,
         views: Sequence[PinholeView],
         reference: int,

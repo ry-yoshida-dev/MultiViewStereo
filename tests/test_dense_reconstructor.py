@@ -101,7 +101,7 @@ def test_views_without_shared_points_get_empty_depth_maps() -> None:
     )
     result = DenseReconstructor(parameters).reconstruct(alone)
     assert not result.depth_maps[0].is_valid.any()
-    assert len(result.source_views.of(0)) == 0
+    assert len(result.source_views.get_sources(0)) == 0
     assert result.depth_maps[1].is_valid.mean() > 0.9
 
 

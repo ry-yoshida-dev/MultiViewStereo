@@ -85,7 +85,7 @@ class DepthMapFuser:
             rows, columns = np.nonzero(is_usable[reference] & ~is_fused[reference])
             if len(rows) == 0:
                 continue
-            sources = source_views.of(reference)
+            sources = source_views.get_sources(reference)
             world, normal = self._lift(view, depth_maps[reference], rows, columns)
             agreeing_pixels = np.empty((len(sources), len(rows)), dtype=np.int64)
             is_agreeing = np.empty((len(sources), len(rows)), dtype=np.bool_)

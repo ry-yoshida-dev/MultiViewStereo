@@ -49,7 +49,7 @@ def _frame(
     depths: list[DepthMap] | None = None,
 ) -> ReferenceFrame:
     # The scene's depths lie within (4.2, 22.4).
-    return ReferenceFrame.of(
+    return ReferenceFrame.from_views(
         views, 2, np.array([1, 3, 0, 4]), (3.0, 25.0), device, depths
     )
 
@@ -317,7 +317,7 @@ def test_source_depths_do_not_blend_across_an_edge() -> None:
     ]
     source_depth = np.full((16, 16), 2.0)
     source_depth[:, 8:] = 4.0
-    frame = ReferenceFrame.of(
+    frame = ReferenceFrame.from_views(
         views, 0, np.array([1]), (1.0, 5.0), _CPU, _flat_maps([source_depth])
     )
     errors = _geometric_costs(frame, torch.full((256,), 2.0)).reshape(16, 16)
@@ -332,7 +332,7 @@ def test_estimation_rejects_depths_that_do_not_fit_the_reference() -> None:
     views, truths = _setup(32, 24)
     for depth_range in ((25.0, 3.0), (0.0, 3.0), (math.nan, math.nan)):
         with pytest.raises(ValueError, match="Invalid depth range"):
-            _ = ReferenceFrame.of(views, 2, np.array([1]), depth_range, _CPU)
+            _ = ReferenceFrame.from_views(views, 2, np.array([1]), depth_range, _CPU)
     with pytest.raises(ValueError, match="Invalid initial depth map"):
         _ = PatchMatchStereo().estimate(
             _frame(views), 1, initial=_flat_maps([truths[2].T])[0]
