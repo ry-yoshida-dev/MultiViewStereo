@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from array_type import Float64Array
 
 from multi_view_stereo import (
     DepthRangeEstimator,
     PinholeUndistorter,
+    PinholeView,
     SourceViews,
     SourceViewSelector,
     SparseStructure,
@@ -113,3 +115,41 @@ def test_source_views_reject_mismatched_entries() -> None:
     ):
         with pytest.raises(ValueError, match="Invalid source views"):
             _ = SourceViews(indices=indices, scores=scores)
+
+
+def test_only_the_best_source_is_kept_when_one_is_asked_for() -> None:
+    scene, _ = TexturedScene(view_count=4, width=32, height=24, focal=30.0).scene()
+    views = [PinholeUndistorter().undistort(view) for view in scene.views]
+    ranges = np.array([[3.0, 25.0]] * 4)
+    best = SourceViewSelector(max_source_count=1).select(views, scene.sparse, ranges)
+    every = SourceViewSelector().select(views, scene.sparse, ranges)
+    for reference in range(4):
+        np.testing.assert_array_equal(
+            best.get_sources(reference), every.get_sources(reference)[:1]
+        )
+    assert not best.scores[0].flags.writeable
+    assert not best.get_sources(0).flags.writeable
+
+
+def test_points_behind_or_at_one_depth_give_no_range() -> None:
+    view = PinholeView(
+        gray=np.zeros((4, 4), dtype=np.float32),
+        color=np.zeros((4, 4, 3), dtype=np.uint8),
+        is_valid=np.ones((4, 4), dtype=np.bool_),
+        matrix=np.array([[4.0, 0.0, 1.5], [0.0, 4.0, 1.5], [0.0, 0.0, 1.0]]),
+        rotation=np.eye(3),
+        translation=np.array([0.0, 0.0, 1.0]),
+    )
+    points = np.array([[0.0, 0.0, z] for z in (1.0, 1.0, 1.0, -5.0, 3.0)])
+    estimator = DepthRangeEstimator(0.0, 100.0, margin=0.0)
+
+    def estimate(observed: list[int]) -> Float64Array:
+        zeros = np.zeros(len(observed), dtype=np.int64)
+        return estimator.estimate(
+            [view], SparseStructure(points, zeros, np.array(observed))
+        )
+
+    assert np.all(np.isnan(estimate([0, 1, 2])))
+    assert np.all(np.isnan(estimate([0, 4, 3])))
+    # Three points in front suffice, and the one behind does not widen the range.
+    np.testing.assert_allclose(estimate([0, 1, 4, 3]), [[2.0, 4.0]])

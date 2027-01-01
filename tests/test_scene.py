@@ -73,3 +73,32 @@ def test_scene_needs_two_views_and_bounded_depths() -> None:
         )
     with pytest.raises(ValueError):
         _ = StereoScene(views=views)
+
+
+def test_sparse_structure_rejects_points_and_indices_that_do_not_exist() -> None:
+    zero = np.array([0])
+    with pytest.raises(ValueError, match="Invalid points"):
+        _ = SparseStructure(np.zeros((3, 2)), zero, zero)
+    with pytest.raises(ValueError, match="Invalid points"):
+        _ = SparseStructure(np.full((3, 3), np.nan), zero, zero)
+    for index in (-1, 3):
+        with pytest.raises(ValueError, match="Invalid point indices"):
+            _ = SparseStructure(np.zeros((3, 3)), zero, np.array([index]))
+    with pytest.raises(ValueError, match="Invalid image indices"):
+        _ = SparseStructure(np.zeros((3, 3)), np.array([-1]), zero)
+
+
+def test_a_point_observed_twice_by_a_view_counts_once() -> None:
+    sparse = SparseStructure(
+        np.zeros((3, 3)), np.array([1, 0, 1, 1]), np.array([2, 2, 0, 2])
+    )
+    images, points = sparse.distinct_observations
+    np.testing.assert_array_equal(images, [0, 1, 1])
+    np.testing.assert_array_equal(points, [2, 0, 2])
+
+
+def test_a_scene_without_sparse_points_needs_depth_ranges() -> None:
+    scene, _ = TexturedScene(view_count=3, width=8, height=6, focal=8.0).scene()
+    assert scene.view_count == 3
+    with pytest.raises(ValueError, match="sparse points or depth ranges"):
+        _ = StereoScene(views=scene.views)

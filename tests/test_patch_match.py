@@ -394,3 +394,21 @@ def test_the_chunk_size_does_not_change_the_result() -> None:
         _frame(views), 2
     )
     np.testing.assert_allclose(uncached.depth, large.depth, rtol=1e-5)
+
+
+def test_a_reference_needs_sources_and_a_depth_range() -> None:
+    views, _ = _setup()
+    some = np.array([1])
+    with pytest.raises(ValueError, match="has none"):
+        _ = ReferenceFrame.from_views(
+            views, 0, np.empty(0, dtype=np.int64), (1.0, 2.0), _CPU
+        )
+    for near, far in ((0.0, 2.0), (2.0, 1.0), (1.0, math.inf)):
+        with pytest.raises(ValueError, match="Invalid depth range"):
+            _ = ReferenceFrame.from_views(views, 0, some, (near, far), _CPU)
+    with pytest.raises(ValueError, match="one depth map per source"):
+        _ = ReferenceFrame.from_views(views, 0, some, (1.0, 2.0), _CPU, [])
+    frame = ReferenceFrame.from_views(views, 0, some, (1.0, 1.0), _CPU)
+    assert frame.source_count == 1
+    with pytest.raises(ValueError, match="first iteration"):
+        _ = PatchMatchStereo().estimate(frame, 1, first_iteration=-1)

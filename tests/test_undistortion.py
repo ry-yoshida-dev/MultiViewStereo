@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
+from array_type import NumericArray
 from camera_parameter import (
     PinholeCameraModel,
     PixelOrigin,
@@ -8,6 +10,7 @@ from camera_parameter import (
     SingleCameraParameter,
     SingleIntrinsic,
 )
+from rotation import RotationMatrix
 
 from multi_view_stereo import PinholeUndistorter, PinholeView, StereoView
 
@@ -131,3 +134,101 @@ def test_scaled_pixels_average_valid_pixels_only() -> None:
     assert int(np.sum(scaled.is_valid)) == 6 * scaled.height
     np.testing.assert_allclose(scaled.gray[scaled.is_valid], 0.8, rtol=1e-5)
     np.testing.assert_array_equal(scaled.color[scaled.is_valid], 204)
+
+
+def _skewed(
+    image: NumericArray, skew: float
+) -> StereoView[PinholeCameraModel, RotationMatrix]:
+    """Return a 12 x 10 view whose rows shift by ``skew`` / 10 pixels each."""
+    scene, _ = TexturedScene(view_count=2, width=12, height=10, focal=10.0).scene()
+    return StereoView(
+        image=image,
+        camera=SingleCameraParameter(
+            intrinsic=SingleIntrinsic(
+                camera_model=PinholeCameraModel.create(
+                    fx=10.0, fy=10.0, cx=5.5, cy=4.5, skew=skew
+                ),
+                image_size=np.array([12, 10]),
+                pixel_origin=PixelOrigin.CENTER,
+            ),
+            extrinsic=scene.views[0].camera.extrinsic,
+        ),
+    )
+
+
+def test_resampling_interpolates_up_to_the_last_row_and_column() -> None:
+    rows = np.repeat(np.arange(10.0), 12).reshape(10, 12)
+    columns = np.tile(np.arange(12.0), 10).reshape(10, 12)
+    # A plane of gray values is reproduced exactly by bilinear interpolation.
+    view = _skewed((5.0 * columns + 7.0 * rows + 10.0) / 255.0, 2.0)
+    pinhole = PinholeUndistorter().undistort(view)
+    sources = columns + 0.2 * (rows - 4.5)
+    is_seen = (sources >= 0.0) & (sources <= 11.0)
+    assert pinhole.is_valid[is_seen].all()
+    expected = (5.0 * sources + 7.0 * rows + 10.0) / 255.0
+    np.testing.assert_allclose(pinhole.gray[is_seen], expected[is_seen], atol=1e-5)
+    assert np.any(is_seen[9:10])
+    is_lost = ~pinhole.is_valid
+    assert is_lost.any()
+    assert not pinhole.gray[is_lost].any()
+    assert not pinhole.color[is_lost].any()
+
+
+def test_luminance_weighs_the_colors_of_byte_images() -> None:
+    color = np.zeros((10, 12, 3), dtype=np.uint8)
+    color[:, :4, 0] = 200
+    color[:, 4:8, 1] = 200
+    color[:, 8:, 2] = 200
+    pinhole = PinholeUndistorter((2.0, 1.0, 1.0)).undistort(_skewed(color, 0.0))
+    np.testing.assert_array_equal(pinhole.color, color)
+    luminance = 200.0 / 255.0 * np.repeat([0.5, 0.25, 0.25], 4)
+    np.testing.assert_allclose(pinhole.gray, np.tile(luminance, (10, 1)), rtol=1e-6)
+    gray = np.full((10, 12), 51, dtype=np.uint8)
+    plain = PinholeUndistorter().undistort(_skewed(gray, 0.0))
+    np.testing.assert_allclose(plain.gray, 0.2, rtol=1e-6)
+
+
+def _pinhole(
+    gray_size: tuple[int, int] = (4, 6),
+    color_size: tuple[int, int, int] = (4, 6, 3),
+    matrix: tuple[float, float, float, float] = (5.0, 0.0, 0.0, 5.0),
+    translation_size: int = 3,
+) -> PinholeView:
+    """Return a view whose camera matrix has ``matrix`` in its upper left corner."""
+    fx, skew, low, fy = matrix
+    return PinholeView(
+        gray=np.zeros(gray_size, dtype=np.float32),
+        color=np.zeros(color_size, dtype=np.uint8),
+        is_valid=np.ones((4, 6), dtype=np.bool_),
+        matrix=np.array([[fx, skew, 2.5], [low, fy, 1.5], [0.0, 0.0, 1.0]]),
+        rotation=np.eye(3),
+        translation=np.ones(translation_size),
+    )
+
+
+def test_pinhole_views_reject_arrays_and_matrices_that_do_not_fit() -> None:
+    for sizes in (((4, 5), (4, 6, 3)), ((4, 6), (4, 6, 1))):
+        with pytest.raises(ValueError, match="Invalid images"):
+            _ = _pinhole(*sizes)
+    for matrix in (
+        (0.0, 0.0, 0.0, 5.0),
+        (5.0, 0.1, 0.0, 5.0),
+        (5.0, 0.0, 0.1, 5.0),
+        (5.0, 0.0, 0.0, -5.0),
+    ):
+        with pytest.raises(ValueError, match="Invalid camera matrix"):
+            _ = _pinhole(matrix=matrix)
+    with pytest.raises(ValueError, match="Invalid pose"):
+        _ = _pinhole(translation_size=2)
+
+
+def test_scaling_takes_factors_up_to_one() -> None:
+    view = _pinhole()
+    assert view.scaled(1.0) is view
+    smallest = view.scaled(0.01)
+    assert (smallest.height, smallest.width) == (1, 1)
+    for factor in (0.0, 1.01):
+        with pytest.raises(ValueError, match="Invalid factor"):
+            _ = view.scaled(factor)
+        with pytest.raises(ValueError, match="Invalid minimum validity"):
+            _ = view.scaled(0.5, minimum_validity=factor)

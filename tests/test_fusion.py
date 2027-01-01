@@ -170,3 +170,45 @@ def test_point_clouds_write_binary_ply(tmp_path: Path) -> None:
     np.testing.assert_array_equal(rows["position"], cloud.points)
     np.testing.assert_array_equal(rows["normal"], cloud.normals)
     np.testing.assert_array_equal(rows["color"], cloud.colors)
+
+
+def test_a_single_view_suffices_if_asked_for() -> None:
+    views, maps, _ = _true_maps(
+        TexturedScene(view_count=2, width=16, height=12, focal=15.0)
+    )
+    nobody = SourceViews(
+        indices=[np.empty(0, dtype=np.int64)] * 2, scores=[np.empty(0)] * 2
+    )
+    cloud = DepthMapFuser(FusionParameters(minimum_view_count=1)).fuse(
+        views, maps, nobody
+    )
+    assert len(cloud) == sum(int(np.sum(depth.is_valid)) for depth in maps)
+    assert np.all(np.equal(cloud.view_counts, 1))
+
+
+def test_fusion_refuses_maps_that_do_not_belong_to_the_views() -> None:
+    views, maps, sources = _true_maps(
+        TexturedScene(view_count=3, width=16, height=12, focal=15.0)
+    )
+    fuser = DepthMapFuser()
+    with pytest.raises(ValueError, match="one per view"):
+        _ = fuser.fuse(views, maps[:2], sources)
+    nothing = SourceViews(indices=[], scores=[])
+    with pytest.raises(ValueError, match="one entry per view"):
+        _ = fuser.fuse(views, maps, nothing)
+    half = [view.scaled(0.5) for view in views]
+    with pytest.raises(ValueError, match="match the view sizes"):
+        _ = fuser.fuse(half, maps, sources)
+
+
+def test_point_clouds_keep_read_only_copies() -> None:
+    points = np.zeros((1, 3))
+    cloud = PointCloud(
+        points=points,
+        normals=np.zeros((1, 3), dtype=np.float32),
+        colors=np.zeros((1, 3), dtype=np.uint8),
+        view_counts=np.array([2]),
+    )
+    points[0, 0] = 5.0
+    assert cloud.points.item(0, 0) == 0.0
+    assert not cloud.points.flags.writeable
