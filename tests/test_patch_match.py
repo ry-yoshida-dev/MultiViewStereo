@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -23,6 +24,7 @@ from multi_view_stereo.patch_match import (
     MetalPhotometricKernel,
     PatchCost,
     PhotometricKernel,
+    PlaneState,
     TensorPhotometricKernel,
     ViewAggregator,
 )
@@ -412,3 +414,37 @@ def test_a_reference_needs_sources_and_a_depth_range() -> None:
     assert frame.source_count == 1
     with pytest.raises(ValueError, match="first iteration"):
         _ = PatchMatchStereo().estimate(frame, 1, first_iteration=-1)
+
+
+def test_geometric_errors_do_not_depend_on_the_unit_of_length() -> None:
+    views, truths = _setup()
+    maps = _flat_maps([truths[index] for index in (1, 3, 0, 4)])
+    depth = torch.tensor(truths[2].reshape(-1), dtype=torch.float32)
+    is_seen = depth > 0.0
+    depth = torch.where(is_seen, depth, 10.0) * 1.003
+    scale = 0.01
+    small_views = [
+        replace(view, translation=view.translation * scale) for view in views
+    ]
+    small_maps = [replace(item, depth=item.depth * scale) for item in maps]
+    expected = _geometric_costs(_frame(views, depths=maps), depth)
+    small = _geometric_costs(_frame(small_views, depths=small_maps), depth * scale)
+    torch.testing.assert_close(
+        torch.median(small[:, is_seen], dim=1).values,
+        torch.median(expected[:, is_seen], dim=1).values,
+        rtol=0.02,
+        atol=1e-3,
+    )
+
+
+def test_random_planes_spread_evenly_in_disparity_and_face_the_camera() -> None:
+    views, _ = _setup()
+    frame = _frame(views)
+    cost = PatchCost(frame, PatchMatchParameters())
+    state = PlaneState.start(frame, cost, None, seed=0)
+    near, far = frame.depth_range
+    fractions = (1.0 / state.depth - 1.0 / far) / (1.0 / near - 1.0 / far)
+    assert -1e-5 <= float(torch.min(fractions)) < 0.01
+    assert 0.99 < float(torch.max(fractions)) <= 1.0 + 1e-5
+    assert float(torch.mean(fractions)) == pytest.approx(0.5, abs=0.02)
+    assert bool(torch.all(torch.sum(state.normal * cost.rays, dim=1) <= 0.0))
